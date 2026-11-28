@@ -9,6 +9,12 @@ import os
 import pandas as pd
 
 
+def to_number(col):
+    '''Converte uma coluna para número, aceitando vírgula ou ponto decimal.'''
+    return pd.to_numeric(col.astype(str).str.strip().str.replace(',', '.'),
+                         errors='coerce')
+
+
 def calc_metrics(input_dir, output_dir, sep=",", decimal=",", ddof=1,
                  index_col=None, decimals=4, var_decimals=8):
     """
@@ -16,6 +22,9 @@ def calc_metrics(input_dir, output_dir, sep=",", decimal=",", ddof=1,
     var_decimals: casas decimais da variância (None = sem arredondar). Precisa ser
                   maior que `decimals`, pois a variância de dados na escala de 0,1
                   é da ordem de 1e-5 e viraria 0,0 com 4 casas.
+
+    A leitura aceita vírgula ou ponto como decimal, mesmo misturados no
+    mesmo arquivo. O parâmetro `decimal` vale apenas para a escrita.
     """
     os.makedirs(output_dir, exist_ok=True)
 
@@ -26,14 +35,16 @@ def calc_metrics(input_dir, output_dir, sep=",", decimal=",", ddof=1,
         if not file.endswith(".csv"):
             continue
 
+        # Lê tudo como texto e converte coluna a coluna
         df = pd.read_csv(os.path.join(input_dir, file),
-                         index_col=index_col, sep=sep, decimal=decimal)
+                         index_col=index_col, sep=sep, dtype=str)
+        num = df.apply(to_number)
 
-        # Só colunas numéricas entram no cálculo
-        num = df.select_dtypes(include="number")
-        ignoradas = set(df.columns) - set(num.columns)
+        # Colunas que não tiveram nenhum valor numérico são ignoradas
+        ignoradas = [c for c in num.columns if num[c].isna().all()]
         if ignoradas:
-            print(f"[aviso] {file}: colunas não numéricas ignoradas: {sorted(ignoradas)}")
+            print(f"[aviso] {file}: colunas sem valores numéricos ignoradas: {ignoradas}")
+            num = num.drop(columns=ignoradas)
 
         media = num.mean()
         desvio = num.std(ddof=ddof)

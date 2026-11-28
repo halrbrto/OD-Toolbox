@@ -1,12 +1,3 @@
-'''
-Descrição: Limpa o ruído dos arquivos CSV,
-removendo linhas e colunas desnecessárias, 
-e renomeando as colunas restantes.
-
-Esta versão aplica a limpeza para todas as replicatas
-de leitura de uma mesma amostra, gerando arquivos limpos 
-e matrizes separadas.
-'''
 import pandas as pd
 import os
 
@@ -27,6 +18,34 @@ def read_any_csv(path, **kwargs):
                        engine='python', **kwargs)
 
 
+def count_lin_select(config_path):
+    '''
+    Lê a seção [num_lin] do config.txt e devolve o número
+    de linhas de cada matriz (um único inteiro).
+    '''
+    in_section = False
+
+    with open(config_path, encoding='utf-8-sig') as f:
+        for line in f:
+            # Remove comentários e espaços
+            content = line.split('#')[0].strip()
+            if not content:
+                continue
+            if content.startswith('['):
+                in_section = (content == '[num_lin]')
+                continue
+            if in_section:
+                try:
+                    n_lin = int(content)
+                except ValueError:
+                    raise ValueError(
+                        f"[num_lin] deve conter um número inteiro, mas encontrei '{content}'")
+                if n_lin < 1:
+                    raise ValueError("[num_lin] deve ser maior que zero")
+                return n_lin
+
+    raise ValueError("Seção [num_lin] não encontrada (ou sem valor) no config.txt")
+
 def clean_files(folder, clean_arquives):
     '''
     Configuração de Colunas do Arquivo (Manual)
@@ -41,43 +60,36 @@ def clean_files(folder, clean_arquives):
     Coluna_8 = 'H'
 
     for file in os.listdir(folder):
-        # Carregamento do arquivo (aceita UTF-8/vírgula e UTF-16/tabulação)
         df = read_any_csv(os.path.join(folder, file))
-        # Deletar as 3 primeiras linhas do arquivo
         df = df.iloc[2:]
-        # Deletar as duas primeiras colunas do arquivo
         df = df.iloc[:, 2:]
-        # Deletar colunas a partir da coluna 7
         df = df.iloc[:, :8]
-        # Deletar linhas com valores nulos
-        df = df.dropna()
-        # Renomeando as colunas
-        df.columns = [Coluna_1, Coluna_2, Coluna_3, Coluna_4, Coluna_5, Coluna_6, Coluna_7, Coluna_8]
+        # Remove linhas totalmente vazias (separadores e rodapé)
+        df = df.dropna(how='all')
+        # Preenche as células vazias restantes com zeros
+        df = df.fillna(0)
+        df.columns = [Coluna_1, Coluna_2, Coluna_3, Coluna_4,
+                      Coluna_5, Coluna_6, Coluna_7, Coluna_8]
 
-        # Salvando o arquivo com as colunas renomeadas (sempre UTF-8, vírgula)
         df.to_csv(os.path.join(clean_arquives, file), index=False)
 
-def separate_matrix(clean_arquives, matrix_arquives):
+
+def separate_matrix(clean_arquives, matrix_arquives, config_path):
+    n_lin = count_lin_select(config_path)
 
     for file in os.listdir(clean_arquives):
-
-        # Verificar se o arquivo é um CSV
         if not file.endswith(".csv"):
             continue
 
-        # Aqui pd.read_csv basta: são arquivos gerados pelo clean_files
         df = pd.read_csv(os.path.join(clean_arquives, file))
 
-        # Separar em matrizes de 6 linhas
-        for i in range(0, len(df), 6):
-            # Criar uma matriz individual com 6 linhas
-            matrix = df.iloc[i:i+6, :]
-            numero_matrix = i // 6 + 1
+        for i in range(0, len(df), n_lin):
+            matrix = df.iloc[i:i+n_lin, :]
+            numero_matrix = i // n_lin + 1
 
-            # Excluir linhas vazias
-            matrix = matrix.dropna(how='any', axis=0)
+            # Ignora blocos incompletos no final do arquivo
+            if len(matrix) < n_lin:
+                continue
 
             name_exit = file.replace(".csv", f"_matrix{numero_matrix}.csv")
-            path_exit = os.path.join(matrix_arquives, name_exit)
-
-            matrix.to_csv(path_exit, index=False)
+            matrix.to_csv(os.path.join(matrix_arquives, name_exit), index=False)
