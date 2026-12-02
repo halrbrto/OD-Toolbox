@@ -20,14 +20,14 @@ False     # Col_8
 True      # Lin_1
 True      # Lin_2
 True      # Lin_3
-False     # Lin_4
+True      # Lin_4
 False     # Lin_5
 False     # Lin_6
 
 # Nome das colunas da Placa
 # Usar 'Nan' para colunas sem informação
 [col_names]
-Crtl Normal
-Peroxido
-Catalase
-Peroxido Catalase
+n
+ph
+cat
+phcat

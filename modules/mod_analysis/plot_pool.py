@@ -1,497 +1,213 @@
-
 '''
 Descrição:
 Extrai os horários de cada observação experimental pela tag
-e plota as métricas em função do tempo.
+e plota as métricas em função do tempo, em formato adequado
+para publicação científica.
 
-Cada coluna experimental possui seu próprio eixo temporal (X),
-enquanto todas compartilham o mesmo eixo de OD600 (Y).
-
-A visualização utiliza subplots independentes com eixo Y compartilhado.
+Cada coluna experimental é um painel (A, B, C...) com seu próprio
+eixo temporal (X, iniciando em zero na primeira observação válida),
+enquanto todos compartilham o mesmo eixo de OD600 (Y).
+Média ± desvio padrão, paleta amigável a daltônicos, fontes
+editáveis em PDF/SVG e resolução de 600 dpi.
 '''
-
-import os
 import math
+import os
+import string
 
-import matplotlib.patheffects as pe
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-
 from cycler import cycler
-from matplotlib.colors import to_rgb
-from matplotlib.legend_handler import HandlerBase
-from matplotlib.lines import Line2D
-from matplotlib.patches import Ellipse
+from matplotlib.ticker import AutoMinorLocator
 
+# ---------- estilo de publicação ----------
+# Paleta de Okabe-Ito (distinguível por daltônicos e em escala de cinza)
+SERIES = ["#000000", "#D55E00", "#0072B2", "#009E73",
+          "#CC79A7", "#E69F00", "#56B4E9", "#F0E442"]
+MARKERS = ["o", "s", "^", "D", "v", "P", "X", "h"]
 
-# ---------- TEMA HIGH TECH CLARO ----------
-
-BG = "#F4F7FB"
-PANEL = "#FFFFFF"
-ACCENT = "#0077B6"
-TEXT = "#14213D"
-GRID = "#D5DEEA"
-
-SERIES = [
-    "#0077B6", "#E63946", "#2A9D8F", "#F77F00",
-    "#7B2CBF", "#C99700", "#4361EE", "#6C757D"
-]
-
-MONO = "DejaVu Sans Mono"
+# Larguras usuais de periódicos (polegadas): coluna simples ~89 mm, dupla ~183 mm
+SINGLE_COLUMN_WIDTH = 3.5
+DOUBLE_COLUMN_WIDTH = 7.2
 
 
 def apply_theme():
-    """Aplica o tema visual via rcParams."""
-
+    """Aplica o estilo de publicação via rcParams."""
     plt.rcParams.update({
-        "figure.facecolor": BG,
-        "axes.facecolor": PANEL,
-        "axes.edgecolor": ACCENT,
-        "axes.labelcolor": TEXT,
+        "font.family": "sans-serif",
+        "font.sans-serif": ["Arial", "Helvetica", "Liberation Sans", "DejaVu Sans"],
+        "mathtext.default": "regular",
+        "font.size": 8,
+        "axes.labelsize": 9,
+        "axes.titlesize": 9,
+        "xtick.labelsize": 8,
+        "ytick.labelsize": 8,
+        "figure.facecolor": "white",
+        "axes.facecolor": "white",
+        "savefig.facecolor": "white",
+        "axes.edgecolor": "black",
+        "axes.linewidth": 0.8,
+        "axes.labelcolor": "black",
+        "text.color": "black",
         "axes.prop_cycle": cycler(color=SERIES),
-        "xtick.color": TEXT,
-        "ytick.color": TEXT,
-        "text.color": TEXT,
-        "font.family": MONO,
-        "savefig.facecolor": BG,
+        "xtick.direction": "out",
+        "ytick.direction": "out",
+        "xtick.major.size": 3.5,
+        "ytick.major.size": 3.5,
+        "xtick.minor.size": 2,
+        "ytick.minor.size": 2,
+        "xtick.major.width": 0.8,
+        "ytick.major.width": 0.8,
+        "xtick.minor.width": 0.6,
+        "ytick.minor.width": 0.6,
+        "xtick.color": "black",
+        "ytick.color": "black",
+        # exportação vetorial com texto editável (Illustrator/Inkscape)
+        "pdf.fonttype": 42,
+        "ps.fonttype": 42,
+        "svg.fonttype": "none",
+        "savefig.dpi": 600,
     })
 
-
-# ---------- LEGENDA PERSONALIZADA ----------
-
-class LeishmaniaHandle:
-    """Objeto que carrega a cor de uma série."""
-
-    def __init__(self, color):
-        self.color = color
-
-
-class HandlerLeishmania(HandlerBase):
-    """Desenha uma promastigota na legenda."""
-
-    def create_artists(
-        self, legend, orig_handle, xdescent, ydescent,
-        width, height, fontsize, trans
-    ):
-
-        color = orig_handle.color
-        dark = tuple(c * 0.6 for c in to_rgb(color))
-
-        cy = ydescent + height / 2
-
-        body_w = width * 0.42
-        body_h = height * 0.85
-
-        cx = xdescent + width * 0.04 + body_w / 2
-
-        body = Ellipse(
-            (cx, cy),
-            body_w,
-            body_h,
-            facecolor=color,
-            edgecolor=dark,
-            lw=0.9,
-            transform=trans
-        )
-
-        nucleus = Ellipse(
-            (cx - body_w * 0.05, cy),
-            body_w * 0.22,
-            body_h * 0.40,
-            facecolor="white",
-            alpha=0.85,
-            edgecolor="none",
-            transform=trans
-        )
-
-        x0 = cx + body_w / 2
-        x1 = xdescent + width
-
-        xs = np.linspace(x0, x1, 40)
-
-        ys = cy + height * 0.22 * np.sin(
-            (xs - x0) / (x1 - x0) * 2 * np.pi * 1.5
-        )
-
-        flagellum = Line2D(
-            xs, ys,
-            color=dark,
-            lw=1.4,
-            transform=trans
-        )
-
-        return [flagellum, body, nucleus]
-
-
-# ---------- CONVERSÃO DAS TAGS ----------
 
 def tag_to_datetime(tag):
     """
     Converte VX_dia_mes_ano_horaH em Timestamp.
-
-    Exemplo:
-    V0_03_10_2026_9H
+    Exemplo: V0_03_10_2026_9H
     """
-
     parts = tag.split("_")
-
     day, month, year = parts[1], parts[2], parts[3]
     hour = parts[4][:-1]
-
-    return pd.to_datetime(
-        f"{year}-{month}-{day} {hour}:00"
-    )
+    return pd.to_datetime(f"{year}-{month}-{day} {hour}:00")
 
 
-# ---------- EFEITO GLOW ----------
-
-def _glow(ax, x, y, color, n=4):
-    """Adiciona um halo suave atrás da curva."""
-
-    for i in range(1, n + 1):
-
-        ax.plot(
-            x, y,
-            "-",
-            color=color,
-            lw=2 + i * 2.2,
-            alpha=0.07,
-            solid_capstyle="round",
-            zorder=2
-        )
-
-
-# ---------- CONFIGURAÇÃO VISUAL DOS SUBPLOTS ----------
-
-def style_axis(ax):
-
-    ax.grid(
-        True,
-        which="major",
-        linestyle="-",
-        linewidth=0.7,
-        color=GRID,
-        alpha=1.0
-    )
-
-    ax.minorticks_on()
-
-    ax.grid(
-        True,
-        which="minor",
-        linestyle=":",
-        linewidth=0.5,
-        color=GRID,
-        alpha=0.8
-    )
-
-    ax.set_axisbelow(True)
-
-    for side in ("top", "right"):
-        ax.spines[side].set_visible(False)
-
-    for side in ("left", "bottom"):
-
-        ax.spines[side].set_linewidth(1.4)
-
-        ax.spines[side].set_path_effects([
-            pe.Stroke(
-                linewidth=4,
-                foreground=ACCENT,
-                alpha=0.20
-            ),
-            pe.Normal()
-        ])
-
-    ax.tick_params(
-        which="major",
-        length=6,
-        width=1.2,
-        color=ACCENT,
-        labelsize=11
-    )
-
-    ax.tick_params(
-        which="minor",
-        length=3,
-        width=0.8,
-        color="#9AA9BD",
-        labelsize=9
-    )
-
-
-# ---------- FUNÇÃO PRINCIPAL ----------
-
-def plot_pool_curves(folder, output_path=None, ncols=2):
-
+def load_observations(folder):
     """
-    Lê os CSVs <tag>.csv da pasta e calcula:
-
-    - Média;
-    - Desvio padrão;
-    - Tempo decorrido desde V0.
-
-    Cada coluna experimental recebe seu próprio subplot
-    com eixo X independente.
-
-    Todos os subplots compartilham o eixo Y (OD600).
-
-    Parâmetros
-    ----------
-    folder : str
-        Diretório contendo os CSVs.
-
-    output_path : str, optional
-        Caminho para salvar a figura.
-
-    ncols : int
-        Número de gráficos por linha.
-
-    Retorna
-    -------
-    means, stds : DataFrames
-        Médias e desvios padrão indexados pelo tempo
-        global em horas.
+    Lê os CSVs <tag>.csv da pasta e devolve (médias, desvios) como
+    DataFrames indexados pelas horas decorridas desde a primeira observação.
     """
-
-    # ---------- LEITURA DOS ARQUIVOS ----------
-
     obs = []
-
     for name in os.listdir(folder):
-
         if not name.endswith(".csv"):
             continue
-
         tag = os.path.splitext(name)[0]
-
-        df = pd.read_csv(
-            os.path.join(folder, name),
-            index_col=0,
-            decimal=","
-        )
-
-        df = df.apply(
-            pd.to_numeric,
-            errors="coerce"
-        )
-
+        df = pd.read_csv(os.path.join(folder, name), index_col=0, decimal=",")
+        df = df.apply(pd.to_numeric, errors="coerce")
         obs.append((tag_to_datetime(tag), df))
 
     if not obs:
-        raise FileNotFoundError(
-            f"Nenhum .csv encontrado em {folder}"
-        )
+        raise FileNotFoundError(f"Nenhum .csv encontrado em {folder}")
 
     obs.sort(key=lambda x: x[0])
-
-    # ---------- ORGANIZAÇÃO TEMPORAL ----------
-
     t0 = obs[0][0]
 
-    hours = [
-        (dt - t0).total_seconds() / 3600
-        for dt, _ in obs
-    ]
+    hours = [(dt - t0).total_seconds() / 3600 for dt, _ in obs]
+    means = pd.DataFrame([df.loc["Média"] for _, df in obs], index=hours)
+    stds = pd.DataFrame([df.loc["Desvio padrão"] for _, df in obs], index=hours)
+    return means, stds
 
-    means = pd.DataFrame(
-        [df.loc["Média"] for _, df in obs],
-        index=hours
-    )
 
-    stds = pd.DataFrame(
-        [df.loc["Desvio padrão"] for _, df in obs],
-        index=hours
-    )
+def style_axis(ax):
+    """Estilo limpo: só eixos esquerdo e inferior, sem grade."""
+    ax.grid(False)
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+    ax.xaxis.set_minor_locator(AutoMinorLocator(2))
 
-    # ---------- PREPARAÇÃO DOS SUBPLOTS ----------
+
+def plot_pool_curves(folder, output_path=None, ncols=2, title=None,
+                     panel_height=2.4, width=DOUBLE_COLUMN_WIDTH,
+                     log_y=False, panel_labels=True, show=True):
+    """
+    Plota média ± desvio padrão de cada coluna em um painel próprio,
+    com eixo X independente e eixo Y (OD600) compartilhado.
+
+    folder: pasta com os CSVs.
+    output_path: se informado, salva a figura (extensão define o formato:
+        .pdf/.svg para vetorial, .png/.tiff para raster a 600 dpi).
+    ncols: número de painéis por linha.
+    title: título opcional (artigos costumam omitir; use a legenda da figura).
+    panel_height: altura de cada linha de painéis, em polegadas.
+    width: largura total da figura em polegadas
+        (SINGLE_COLUMN_WIDTH ou DOUBLE_COLUMN_WIDTH).
+    log_y: True para eixo y logarítmico.
+    panel_labels: True para rotular os painéis com A, B, C...
+    show: se True, chama plt.show().
+    Retorna (médias, desvios): DataFrames com índice em horas globais.
+    """
+    means, stds = load_observations(folder)
 
     apply_theme()
 
     columns = list(means.columns)
-
     nplots = len(columns)
-
     ncols = max(1, min(ncols, nplots))
-
     nrows = math.ceil(nplots / ncols)
 
     fig, axes = plt.subplots(
-        nrows=nrows,
-        ncols=ncols,
-        figsize=(6.5 * ncols, 4.8 * nrows),
-        sharey=True,
-        squeeze=False
+        nrows=nrows, ncols=ncols,
+        figsize=(width, panel_height * nrows),
+        sharey=True, squeeze=False,
     )
-
     axes = axes.flatten()
 
-    # ---------- TÍTULO ----------
-
-    Cab = input(
-        "Digite o nome do experimento "
-        "(ou deixe em branco): "
-    )
-
-    fig.suptitle(
-        Cab,
-        fontsize=13,
-        color=ACCENT,
-        fontweight="bold",
-        x=0.08,
-        ha="left",
-        y=0.99
-    )
-
-    # ---------- PLOTAGEM INDIVIDUAL ----------
-
-    colors = []
-
     for i, col in enumerate(columns):
-
         ax = axes[i]
-
         color = SERIES[i % len(SERIES)]
+        marker = MARKERS[i % len(MARKERS)]
 
-        colors.append(color)
-
-        # Dados temporais da coluna
         x = means.index.to_numpy(dtype=float)
-
         y = means[col].to_numpy(dtype=float)
-
         e = stds[col].to_numpy(dtype=float)
 
-        # Tempo próprio de cada coluna:
-        # começa em zero na primeira observação válida.
         valid = np.isfinite(x) & np.isfinite(y)
-
         if not valid.any():
             ax.set_visible(False)
             continue
 
-        x = x[valid]
-        y = y[valid]
-        e = e[valid]
+        x, y, e = x[valid], y[valid], e[valid]
+        x = x - x[0]                         # tempo próprio de cada coluna
+        e = np.where(np.isfinite(e), e, 0)   # desvio ausente -> 0
 
-        # Tempo relativo à primeira observação válida
-        x = x - x[0]
-
-        # Desvio padrão pode conter valores ausentes
-        e = np.where(np.isfinite(e), e, 0)
-
-        # Halo
-        _glow(ax, x, y, color)
-
-        # Faixa de desvio padrão
-        ax.fill_between(
-            x,
-            y - e,
-            y + e,
-            color=color,
-            alpha=0.12,
-            linewidth=0,
-            zorder=2
-        )
-
-        # Curva e barras de erro
         ax.errorbar(
-            x,
-            y,
-            yerr=e,
-            fmt="-o",
-            color=color,
-            capsize=3,
-            lw=2,
-            ms=6,
-            mfc=PANEL,
-            mec=color,
-            mew=1.8,
-            ecolor=color,
-            elinewidth=1.1,
-            zorder=3
+            x, y, yerr=e,
+            color=color, marker=marker, linestyle="-",
+            lw=1.2, ms=4.5, mfc=color, mec=color, mew=0.6,
+            capsize=2, capthick=0.8, elinewidth=0.8, zorder=3,
         )
 
-        # Identificação da condição
-        ax.set_title(
-            str(col),
-            fontsize=11,
-            color=ACCENT,
-            fontweight="bold",
-            pad=10
-        )
+        ax.set_title(str(col), loc="left", fontsize=8.5, pad=4)
+        ax.set_xlabel("Time (h)")
+        ax.set_xlim(left=0)
 
-        ax.set_xlabel(
-            "Time (h)",
-            fontweight="bold",
-            fontsize=12,
-            labelpad=8
-        )
-
-        # Apenas a primeira coluna recebe rótulo Y
         if i % ncols == 0:
-
-            ax.set_ylabel(
-                r"$\mathbf{OD}_{\mathbf{600}}$",
-                fontsize=12,
-                labelpad=8
-            )
-
-        else:
-            ax.tick_params(
-                axis="y",
-                labelleft=False
-            )
+            ax.set_ylabel(r"OD$_{600}$")
+        if panel_labels:
+            ax.text(-0.02, 1.18, string.ascii_uppercase[i % 26],
+                    transform=ax.transAxes, fontsize=11, fontweight="bold",
+                    va="bottom", ha="right")
 
         style_axis(ax)
 
-        # Legenda individual
-        handle = LeishmaniaHandle(color)
+    # escala Y compartilhada (definida uma única vez)
+    if log_y:
+        axes[0].set_yscale("log")
+    else:
+        axes[0].set_ylim(bottom=0)
+        axes[0].yaxis.set_minor_locator(AutoMinorLocator(2))
 
-        leg = ax.legend(
-            [handle],
-            [str(col)],
-            handler_map={
-                LeishmaniaHandle: HandlerLeishmania()
-            },
-            handlelength=3,
-            handleheight=1,
-            loc="best",
-            frameon=True,
-            fancybox=False,
-            framealpha=0.95,
-            facecolor=PANEL,
-            edgecolor=ACCENT,
-            labelcolor=TEXT
-        )
-
-        leg.get_frame().set_linewidth(1.0)
-
-    # ---------- REMOÇÃO DOS EIXOS VAZIOS ----------
-
+    # remove os eixos vazios
     for j in range(nplots, len(axes)):
         fig.delaxes(axes[j])
 
-    # ---------- AJUSTE FINAL ----------
+    if title:
+        fig.suptitle(title, x=0.01, ha="left", fontweight="bold")
 
-    fig.tight_layout(
-        rect=[0, 0, 1, 0.95],
-        h_pad=2.0,
-        w_pad=1.5
-    )
-
-    # ---------- EXPORTAÇÃO ----------
+    fig.tight_layout(pad=0.5, h_pad=1.2, w_pad=1.0)
 
     if output_path:
-
-        fig.savefig(
-            output_path,
-            dpi=300,
-            bbox_inches="tight",
-            facecolor=fig.get_facecolor()
-        )
-
-    plt.show()
+        fig.savefig(output_path, bbox_inches="tight", pad_inches=0.05)
+    if show:
+        plt.show()
 
     return means, stds
